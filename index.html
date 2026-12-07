@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Entrevistas RRHH · SÃO</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <div class="brand-row">
+        <img src="Logo Sao Sistemas.png" alt="SÃO" class="logo-img" id="headerLogo">
+        <span class="local-tag" id="badgeLocal" hidden></span>
+        <span class="user-tag" id="badgeUser" hidden></span>
+      </div>
+      <h1 id="titulo">Entrevistas SÃO</h1>
+      <p class="sub" id="subtitulo">Gestión de entrevistas y selección.</p>
+    </div>
+    <button class="btn-ghost" id="btnAdminLogout" hidden>Cerrar sesión</button>
+  </header>
+
+  <!-- ==================== VISTA POSTULANTES (SOLO CON LINK ?fecha=...) ==================== -->
+  <section id="vistaPublica" hidden>
+    <div class="card">
+      <div class="day" id="dia"></div>
+      <p class="hint" id="hint">Cargando horarios…</p>
+      <div class="grid" id="grid"></div>
+      <button class="lookup-link" id="btnAbrirConsulta">¿Ya tenés turno? Consultalo, descargá tu recordatorio o cancelalo acá</button>
+    </div>
+
+    <div class="card" id="lookupCard" hidden>
+      <h2>Consultar o cancelar mi turno</h2>
+      <p class="hint">Ingresá el email con el que te anotaste para ver tu recordatorio o liberar el lugar.</p>
+      <label for="emailConsulta">Tu email</label>
+      <input id="emailConsulta" type="email" placeholder="ejemplo@mail.com">
+      <div class="btn-row">
+        <button class="btn btn-accent" id="btnBuscarTurno">Buscar mi turno</button>
+        <button class="btn" id="btnCerrarConsulta">Cerrar</button>
+      </div>
+      <div class="msg" id="msgConsulta"></div>
+      <div id="boxTurnoConsultado"></div>
+    </div>
+
+    <div class="card" id="formCard" hidden>
+      <div>Horario elegido: <b id="elegido"></b></div>
+      <label for="nombre">Nombre y apellido</label>
+      <input id="nombre" autocomplete="name" maxlength="80" placeholder="Ej: Camila López">
+      <label for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" maxlength="120" placeholder="ejemplo@mail.com">
+      <button class="primary" id="confirmar">Confirmar turno</button>
+      <div class="msg" id="msg" role="status"></div>
+    </div>
+
+    <div id="resultadoBox"></div>
+  </section>
+
+  <!-- ==================== VISTA ADMIN RRHH / GERENTES ==================== -->
+  <section id="vistaAdmin" hidden>
+    <div class="card" id="adminLoginCard">
+      <h2>Acceso RRHH y Gerentes / Distritales</h2>
+      <p class="hint">Ingresá tu contraseña asignada para gestionar o consultar tus entrevistas.</p>
+      <label for="adminPassInput">Contraseña</label>
+      <input id="adminPassInput" type="password" placeholder="••••••••">
+      <button class="primary" id="btnAdminLogin">Ingresar</button>
+      <div class="msg err" id="adminLoginMsg"></div>
+    </div>
+
+    <div id="adminPanel" hidden>
+      <!-- Pestañas (en modo Gerente se ocultan las exclusivas de RRHH) -->
+      <div class="tabs" id="adminTabs">
+        <button class="tab-btn active" data-tab="tabGenerar" data-rrhh-only="true">1. Generar link</button>
+        <button class="tab-btn" data-tab="tabDias" data-rrhh-only="true">2. Días activos y horarios</button>
+        <button class="tab-btn" data-tab="tabCuadro">3. Cuadro de entrevistas</button>
+        <button class="tab-btn" data-tab="tabPersonal" data-rrhh-only="true">4. Personal (Gerentes)</button>
+      </div>
+
+      <!-- PESTAÑA 1: GENERAR LINK + ASIGNACIÓN + HISTORIAL -->
+      <div id="tabGenerar" class="tab-pane">
+        <div class="card">
+          <h2>Generar link para postulantes</h2>
+          <p class="hint">Elegí el día, sucursal, responsable de la entrevista y personalizá los horarios y cupos.</p>
+          <div class="three-col">
+            <div>
+              <label for="genFecha">Fecha de entrevistas</label>
+              <input id="genFecha" type="date">
+            </div>
+            <div>
+              <label for="genLocal">Local / Sucursal</label>
+              <input id="genLocal" type="text" placeholder="Ej: Güemes / Constitución">
+            </div>
+            <div>
+              <label for="genAsignado">Asignar a (Gerente/Distrital)</label>
+              <select id="genAsignado">
+                <option value="">Sin asignar (Solo RRHH)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="bulk-cupo-row">
+            <label for="genCupoGlobal" style="margin:0">Cupos para todos los horarios:</label>
+            <input type="number" id="genCupoGlobal" min="1" max="50" value="5" class="cupo-input-sm">
+            <button class="btn btn-sm" id="btnAplicarCupoTodos" type="button">Aplicar a todos</button>
+          </div>
+
+          <label style="margin-top:14px">Horarios y cupos (tocá el horario para activar/desactivar o editá su número de lugares):</label>
+          <div class="gen-slots-grid" id="genChips"></div>
+
+          <div class="add-slot-row">
+            <input type="time" id="genNewHour">
+            <input type="number" id="genNewCupo" min="1" max="50" value="5" class="cupo-input-sm" title="Cupos">
+            <button class="btn btn-sm" id="btnGenAddHour" type="button">+ Agregar</button>
+          </div>
+
+          <div class="btn-row" style="margin-top:18px">
+            <button class="btn btn-accent" id="btnGuardarYCopiar">Guardar horarios y copiar link</button>
+          </div>
+          <div class="msg" id="msgGenLink"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-head-row">
+            <h2 style="margin:0">Historial de links generados</h2>
+            <button class="btn btn-sm" id="btnRefreshLinks">Actualizar</button>
+          </div>
+          <p class="hint">Todos los enlaces creados quedan guardados acá para volver a copiarlos cuando necesites.</p>
+          <div id="historialLinksList"></div>
+        </div>
+      </div>
+
+      <!-- PESTAÑA 2: DÍAS ACTIVOS Y EDICIÓN -->
+      <div id="tabDias" class="tab-pane" hidden>
+        <div class="card">
+          <div class="card-head-row">
+            <h2 style="margin:0">Días activos registrados</h2>
+            <button class="btn btn-sm" id="btnAdminRefresh">Actualizar</button>
+          </div>
+          <p class="hint">Seleccioná un día para ver su ocupación, editar cupos, agregar o dar de baja horarios o cancelar turnos.</p>
+          <div id="listaDiasActivos"></div>
+        </div>
+
+        <div class="card" id="detalleDiaCard" hidden>
+          <div class="card-head-row" style="margin-bottom:12px">
+            <div>
+              <div class="day" id="adminDia" style="margin:0"></div>
+              <small style="color:var(--muted)" id="adminFechaIso"></small>
+            </div>
+            <div class="add-slot-row" style="margin-top:0">
+              <input type="time" id="editNewHour">
+              <input type="number" id="editNewCupo" min="1" max="50" value="5" class="cupo-input-sm" title="Cupos">
+              <button class="btn btn-sm" id="btnEditAddHour" type="button">+ Agregar</button>
+            </div>
+          </div>
+          <div class="stats-bar" id="adminStats"></div>
+          <div id="adminSchedule"></div>
+        </div>
+      </div>
+
+      <!-- PESTAÑA 3: CUADRO DE ENTREVISTAS (TABLA + CALENDARIO + EXPORTAR + EVALUACIÓN) -->
+      <div id="tabCuadro" class="tab-pane" hidden>
+        <div class="card">
+          <div class="card-head-row" style="margin-bottom:12px">
+            <div>
+              <h2 style="margin:0" id="cuadroTitulo">Cuadro de entrevistas</h2>
+              <small style="color:var(--muted);text-transform:capitalize" id="cuadroFechaTxt"></small>
+            </div>
+            <div class="btn-row" style="margin-top:0">
+              <div class="view-switcher">
+                <button class="btn btn-sm btn-accent" id="btnViewTabla">Vista Tabla</button>
+                <button class="btn btn-sm" id="btnViewCalendario">Vista Calendario</button>
+              </div>
+              <button class="btn btn-sm" id="btnCuadroRefresh">Actualizar</button>
+            </div>
+          </div>
+
+          <!-- Barra de herramientas: Fecha, Filtro Estado, Google Calendar, Excel y PDF -->
+          <div class="toolbar-cuadro">
+            <div class="toolbar-group">
+              <input type="date" id="cuadroFechaPicker" style="padding:6px 10px;width:auto">
+              <select id="filtroResultado" style="padding:6px 10px;width:auto">
+                <option value="ALL">Todos los estados</option>
+                <option value="PASA">✓ Solo los que pasan</option>
+                <option value="NO_PASA">✕ Solo los que no pasan</option>
+                <option value="PENDIENTE">⏳ Pendientes</option>
+              </select>
+            </div>
+            <div class="toolbar-group">
+              <a class="btn btn-sm" id="btnGCalAdmin" href="#" target="_blank" rel="noopener">Google Calendar</a>
+              <button class="btn btn-sm" id="btnExportExcel">Descargar Excel</button>
+              <button class="btn btn-sm" id="btnExportPDF">Descargar PDF</button>
+            </div>
+          </div>
+
+          <!-- Vista 1: Tabla detallada con Tick / Cruz / Observaciones -->
+          <div id="vistaCuadroTabla" style="overflow-x:auto;margin-top:12px"></div>
+
+          <!-- Vista 2: Calendario mensual visual -->
+          <div id="vistaCuadroCalendario" hidden style="margin-top:14px"></div>
+        </div>
+      </div>
+
+      <!-- PESTAÑA 4: PERSONAL (GERENTES Y DISTRITALES) -->
+      <div id="tabPersonal" class="tab-pane" hidden>
+        <div class="card">
+          <h2>Agregar Gerente o Distrital</h2>
+          <p class="hint">Creá un acceso individual para que cada encargado vea únicamente las entrevistas asignadas a su nombre.</p>
+          <div class="three-col">
+            <div>
+              <label for="staffNombre">Nombre y apellido</label>
+              <input id="staffNombre" type="text" placeholder="Ej: Martín Gómez">
+            </div>
+            <div>
+              <label for="staffLocal">Local / Zona</label>
+              <input id="staffLocal" type="text" placeholder="Ej: Güemes / Distrital Zona Sur">
+            </div>
+            <div>
+              <label for="staffPass">Contraseña de ingreso</label>
+              <input id="staffPass" type="text" placeholder="Ej: guemes2026">
+            </div>
+          </div>
+          <div class="btn-row">
+            <button class="btn btn-accent" id="btnAddStaff">Agregar encargado</button>
+          </div>
+          <div class="msg" id="msgStaff"></div>
+        </div>
+
+        <div class="card">
+          <h2 style="margin-bottom:8px">Personal registrado</h2>
+          <div id="listaStaff"></div>
+        </div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<!-- ==================== OVERLAY DE CARGA ==================== -->
+<div class="loading-overlay" id="loadingOverlay" hidden>
+  <div class="loading-pill">
+    <span class="spinner"></span>
+    <span id="loadingText">Cargando…</span>
+  </div>
+</div>
+
+<!-- ==================== TOAST AVISO RÁPIDO ==================== -->
+<div class="toast" id="toastBox" hidden></div>
+
+<!-- ==================== MODAL PERSONALIZADO ==================== -->
+<div class="modal-backdrop" id="customModal" hidden>
+  <div class="modal-box" role="dialog" aria-modal="true">
+    <h3 class="modal-title" id="modalTitle">Confirmar acción</h3>
+    <p class="modal-body" id="modalBody"></p>
+    <div class="modal-actions" id="modalActions"></div>
+  </div>
+</div>
+
+<script src="app.js"></script>
+</body>
+</html>
