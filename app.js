@@ -28,6 +28,7 @@ let selected = null, busy = false;
 // Estado Admin / Gerente
 let adminPass = "", adminRole = "", adminUser = null, adminFecha = "";
 let cachedTurnos = [], cachedHorarios = [], cachedDisabled = new Set(), cachedCupos = {}, cachedDiasActivos = [];
+let cachedLinks = [], cachedStaff = [];
 let vistaCuadroModo = "tabla"; // "tabla" | "calendario"
 let calMonthDate = new Date();
 let hideAlertTimer = null, toastTimer = null;
@@ -41,6 +42,17 @@ function formatFechaLarga(isoDate) {
   return new Intl.DateTimeFormat("es-AR", {
     weekday: "long", day: "numeric", month: "long", year: "numeric"
   }).format(new Date(y, m - 1, d));
+}
+
+// Helper para peticiones POST al Apps Script
+async function postScript(payload) {
+  const r = await fetch(CONFIG.scriptUrl, {
+    method: "POST",
+    redirect: "follow",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify(payload)
+  });
+  return r.json();
 }
 
 // ---------- INDICADOR DE CARGA Y TOAST ----------
@@ -372,7 +384,7 @@ function renderTarjetaTurno(container, turno, tipo) {
       danger: true
     });
     if (!ok) return;
-    await cancelarTurnoPublico(turno.email, turno.fecha);
+    await cancelarTurnoPublico(turno);
   };
 
   hideAlertTimer = setTimeout(() => {
@@ -380,22 +392,18 @@ function renderTarjetaTurno(container, turno, tipo) {
   }, CONFIG.autoHideMs);
 }
 
-async function cancelarTurnoPublico(email, fecha) {
+async function cancelarTurnoPublico(turno) {
   setLoading(true, "Cancelando turno…");
   try {
-    const r = await fetch(CONFIG.scriptUrl, {
-      method: "POST",
-      redirect: "follow",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "cancelar", fecha: fecha, email })
-    });
-    const d = await r.json();
+    const d = await postScript({ action: "cancelar", fecha: turno.fecha, email: turno.email });
     setLoading(false);
     limpiarCartelesTurno();
     if (d.ok) {
       $("lookupCard").hidden = true;
+      const k = turno.fecha + "|" + turno.horario;
+      if (counts[k] > 0) counts[k]--;
+      renderPublico();
       showToast("✅ Turno eliminado con éxito");
-      await cargarPublico();
     } else {
       await showModal({ title: "No encontrado", body: "No se encontró un turno activo con ese email para cancelar.", onlyOk: true });
     }
@@ -417,21 +425,16 @@ $("confirmar").onclick = async () => {
   setLoading(true, "Reservando turno…");
 
   try {
-    const r = await fetch(CONFIG.scriptUrl, {
-      method: "POST",
-      redirect: "follow",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({
-        action: "reservar",
-        fecha: ACTIVE_FECHA,
-        horario: selected,
-        nombre,
-        email,
-        local: ACTIVE_LOCAL,
-        asignadoA: ACTIVE_ASIG
-      })
+    const horarioElegido = selected;
+    const d = await postScript({
+      action: "reservar",
+      fecha: ACTIVE_FECHA,
+      horario: horarioElegido,
+      nombre,
+      email,
+      local: ACTIVE_LOCAL,
+      asignadoA: ACTIVE_ASIG
     });
-    const d = await r.json();
 
     if (d.ok) {
       say($("msg"), "");
@@ -439,18 +442,24 @@ $("confirmar").onclick = async () => {
       $("nombre").value = "";
       $("email").value = "";
       $("lookupCard").hidden = true;
+      const k = ACTIVE_FECHA + "|" + horarioElegido;
+      counts[k] = (counts[k] || 0) + 1;
+      renderPublico();
       renderTarjetaTurno($("resultadoBox"), d.turno, "ok");
     } else if (d.error === "duplicate") {
       say($("msg"), "");
       selected = null;
       $("lookupCard").hidden = true;
+      renderPublico();
       renderTarjetaTurno($("resultadoBox"), d.turno, "duplicate");
     } else if (d.error === "disabled") {
       say($("msg"), "Este horario fue deshabilitado por RRHH. Elegí otro.", "err");
       selected = null;
+      await cargarPublico();
     } else {
       say($("msg"), "Ese horario se acaba de llenar. Elegí otro.", "err");
       selected = null;
+      await cargarPublico();
     }
   } catch (e) {
     say($("msg"), "No pudimos reservar. Probá de nuevo.", "err");
@@ -459,7 +468,6 @@ $("confirmar").onclick = async () => {
   busy = false;
   $("confirmar").disabled = false;
   setLoading(false);
-  await cargarPublico();
 };
 
 $("btnAbrirConsulta").onclick = () => {
@@ -482,13 +490,7 @@ $("btnBuscarTurno").onclick = async () => {
   setLoading(true, "Buscando turno…");
   $("boxTurnoConsultado").innerHTML = "";
   try {
-    const r = await fetch(CONFIG.scriptUrl, {
-      method: "POST",
-      redirect: "follow",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "consultar", fecha: ACTIVE_FECHA, email })
-    });
-    const d = await r.json();
+    const d = await postScript({ action: "consultar", fecha: ACTIVE_FECHA, email });
     setLoading(false);
     if (d.ok) {
       say($("msgConsulta"), "");
@@ -551,7 +553,6 @@ $("btnAdminLogin").onclick = async () => {
       activarTab("tabGenerar");
       renderGenChips();
     } else {
-      // Gerente / Distrital: solo ve el Cuadro de entrevistas asignadas
       document.querySelectorAll("[data-rrhh-only='true']").forEach(el => el.hidden = true);
       $("cuadroTitulo").textContent = `Mis entrevistas asignadas · ${adminUser.nombre}`;
       activarTab("tabCuadro");
@@ -561,6 +562,19 @@ $("btnAdminLogin").onclick = async () => {
     say($("adminLoginMsg"), "Contraseña incorrecta.", "err");
   }
 };
+
+// Helper para redibujar vistas admin locales al instante
+function refrescarVistasLocales() {
+  if (adminRole === "rrhh") {
+    renderDiasActivos(cachedDiasActivos);
+    if (adminFecha) {
+      renderAdminAgenda(cachedTurnos, cachedHorarios, cachedDisabled, cachedCupos);
+    }
+  }
+  if (adminFecha) {
+    renderCuadroActual();
+  }
+}
 
 // --- PESTAÑA 1: GENERADOR DE LINK + CUPOS + ASIGNACIÓN ---
 function renderGenChips() {
@@ -666,19 +680,14 @@ $("btnGuardarYCopiar").onclick = async () => {
 
   setLoading(true, "Guardando horarios y link…");
   try {
-    await fetch(CONFIG.scriptUrl, {
-      method: "POST",
-      redirect: "follow",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({
-        action: "admin_save_schedule",
-        fecha: f,
-        local: loc,
-        asignadoA: asig,
-        items: genSlotsState,
-        url: urlFinal,
-        pass: adminPass
-      })
+    await postScript({
+      action: "admin_save_schedule",
+      fecha: f,
+      local: loc,
+      asignadoA: asig,
+      items: genSlotsState,
+      url: urlFinal,
+      pass: adminPass
     });
 
     try {
@@ -745,16 +754,16 @@ function renderHistorialLinks(links) {
         danger: true
       });
       if (!ok) return;
-      setLoading(true, "Eliminando…");
-      await fetch(CONFIG.scriptUrl, {
-        method: "POST",
-        redirect: "follow",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "admin_delete_link", id, pass: adminPass })
-      });
-      await cargarAdmin(false);
-      setLoading(false);
+
+      // Actualización optimista instantánea
+      cachedLinks = cachedLinks.filter(l => l.id !== id);
+      renderHistorialLinks(cachedLinks);
       showToast("✅ Link eliminado con éxito");
+
+      postScript({ action: "admin_delete_link", id, pass: adminPass }).catch(() => {
+        showToast("⚠️ Error de red al eliminar, recargando…");
+        cargarAdmin(false);
+      });
     };
   });
 }
@@ -769,23 +778,17 @@ $("btnAddStaff").onclick = async () => {
   }
 
   setLoading(true, "Agregando personal…");
-  const r = await fetch(CONFIG.scriptUrl, {
-    method: "POST",
-    redirect: "follow",
-    headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify({ action: "admin_add_staff", nombre, local, staffPass, pass: adminPass })
-  });
-  const d = await r.json();
+  const d = await postScript({ action: "admin_add_staff", nombre, local, staffPass, pass: adminPass });
+  setLoading(false);
   if (d.ok) {
     $("staffNombre").value = "";
     $("staffLocal").value = "";
     $("staffPass").value = "";
     say($("msgStaff"), "");
-    await cargarAdmin(false);
-    setLoading(false);
+    cachedStaff.push({ id: d.id || String(Date.now()), nombre, local, pass: staffPass });
+    renderStaff(cachedStaff);
     showToast("✅ Encargado agregado con éxito");
   } else {
-    setLoading(false);
     say($("msgStaff"), d.error === "pass_duplicate" || d.error === "pass_conflict"
       ? "Esa contraseña ya está en uso. Elegí otra."
       : "No se pudo guardar el registro.", "err");
@@ -793,7 +796,6 @@ $("btnAddStaff").onclick = async () => {
 };
 
 function renderStaff(staffList) {
-  // Actualizar selector de asignación en Pestaña 1
   const sel = $("genAsignado");
   const prevVal = sel.value;
   sel.innerHTML = `<option value="">Sin asignar (Solo RRHH)</option>` +
@@ -829,16 +831,16 @@ function renderStaff(staffList) {
         danger: true
       });
       if (!ok) return;
-      setLoading(true, "Eliminando…");
-      await fetch(CONFIG.scriptUrl, {
-        method: "POST",
-        redirect: "follow",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "admin_delete_staff", id, pass: adminPass })
-      });
-      await cargarAdmin(false);
-      setLoading(false);
+
+      // Actualización optimista instantánea
+      cachedStaff = cachedStaff.filter(s => s.id !== id);
+      renderStaff(cachedStaff);
       showToast("✅ Eliminado con éxito");
+
+      postScript({ action: "admin_delete_staff", id, pass: adminPass }).catch(() => {
+        showToast("⚠️ Error de red al eliminar, recargando…");
+        cargarAdmin(false);
+      });
     };
   });
 }
@@ -856,32 +858,31 @@ $("cuadroFechaPicker").onchange = async () => {
 };
 $("filtroResultado").onchange = () => renderCuadroActual();
 
-$("btnEditAddHour").onclick = async () => {
+$("btnEditAddHour").onclick = () => {
   const val = $("editNewHour").value;
   const cp = parseInt($("editNewCupo").value, 10) || CONFIG.cupoDefault;
   if (!val || !adminFecha) return;
-  setLoading(true, "Agregando horario…");
-  await fetch(CONFIG.scriptUrl, {
-    method: "POST",
-    redirect: "follow",
-    headers: { "Content-Type": "text/plain;charset=utf-8" },
-    body: JSON.stringify({ action: "admin_update_slot", fecha: adminFecha, horario: val, disable: false, cupo: cp, pass: adminPass })
-  });
+
+  // Actualización optimista instantánea
+  if (!cachedHorarios.includes(val)) {
+    cachedHorarios.push(val);
+    cachedHorarios.sort();
+  }
+  cachedDisabled.delete(val);
+  cachedCupos[val] = cp;
   $("editNewHour").value = "";
-  await cargarAdmin(false);
-  setLoading(false);
+  refrescarVistasLocales();
   showToast("✅ Horario agregado con éxito");
+
+  postScript({ action: "admin_update_slot", fecha: adminFecha, horario: val, disable: false, cupo: cp, pass: adminPass }).catch(() => {
+    showToast("⚠️ Error de red al guardar, recargando…");
+    cargarAdmin(false);
+  });
 };
 
 async function cargarAdmin(isInitialLogin = false) {
   try {
-    const rList = await fetch(CONFIG.scriptUrl, {
-      method: "POST",
-      redirect: "follow",
-      headers: { "Content-Type": "text/plain;charset=utf-8" },
-      body: JSON.stringify({ action: "admin_list", fecha: adminFecha, pass: adminPass })
-    });
-    const dList = await rList.json();
+    const dList = await postScript({ action: "admin_list", fecha: adminFecha, pass: adminPass });
     if (!dList.ok) return false;
 
     adminRole = dList.role;
@@ -894,10 +895,12 @@ async function cargarAdmin(isInitialLogin = false) {
     cachedDisabled = new Set(dList.disabled || []);
     cachedTurnos = dList.turnos || [];
     cachedDiasActivos = dList.diasActivos || [];
+    cachedLinks = dList.links || [];
+    cachedStaff = dList.staff || [];
 
     if (adminRole === "rrhh") {
-      renderStaff(dList.staff || []);
-      renderHistorialLinks(dList.links || []);
+      renderStaff(cachedStaff);
+      renderHistorialLinks(cachedLinks);
       renderDiasActivos(cachedDiasActivos);
     }
 
@@ -1014,22 +1017,23 @@ function renderAdminAgenda(turnos, horariosDia, disabledSet, cuposMap) {
       </div>
     `;
 
-    box.querySelector(`[data-save-cupo="${h}"]`).onclick = async () => {
+    // Guardar cupo (optimista instantáneo)
+    box.querySelector(`[data-save-cupo="${h}"]`).onclick = () => {
       const inp = box.querySelector(`[data-cupo-inp="${h}"]`);
       const nuevoCupo = parseInt(inp.value, 10);
       if (isNaN(nuevoCupo) || nuevoCupo < 1) return;
-      setLoading(true, "Actualizando cupos…");
-      await fetch(CONFIG.scriptUrl, {
-        method: "POST",
-        redirect: "follow",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "admin_update_slot", fecha: adminFecha, horario: h, disable: isOff, cupo: nuevoCupo, pass: adminPass })
-      });
-      await cargarAdmin(false);
-      setLoading(false);
+
+      cachedCupos[h] = nuevoCupo;
+      refrescarVistasLocales();
       showToast(`✅ Cupos de ${h} hs actualizados a ${nuevoCupo}`);
+
+      postScript({ action: "admin_update_slot", fecha: adminFecha, horario: h, disable: isOff, cupo: nuevoCupo, pass: adminPass }).catch(() => {
+        showToast("⚠️ Error de red al guardar cupos, recargando…");
+        cargarAdmin(false);
+      });
     };
 
+    // Habilitar / Dar de baja horario (optimista instantáneo)
     box.querySelector("[data-toggle]").onclick = async () => {
       if (!isOff && lista.length > 0) {
         const ok = await showModal({
@@ -1040,18 +1044,21 @@ function renderAdminAgenda(turnos, horariosDia, disabledSet, cuposMap) {
         });
         if (!ok) return;
       }
-      setLoading(true, "Actualizando horario…");
-      await fetch(CONFIG.scriptUrl, {
-        method: "POST",
-        redirect: "follow",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "admin_update_slot", fecha: adminFecha, horario: h, disable: !isOff, cupo: cupoActual, pass: adminPass })
-      });
-      await cargarAdmin(false);
-      setLoading(false);
+
+      const nextDisable = !isOff;
+      if (nextDisable) cachedDisabled.add(h);
+      else cachedDisabled.delete(h);
+
+      refrescarVistasLocales();
       showToast(isOff ? "✅ Horario habilitado con éxito" : "✅ Horario dado de baja con éxito");
+
+      postScript({ action: "admin_update_slot", fecha: adminFecha, horario: h, disable: nextDisable, cupo: cupoActual, pass: adminPass }).catch(() => {
+        showToast("⚠️ Error de red al actualizar horario, recargando…");
+        cargarAdmin(false);
+      });
     };
 
+    // Cancelar turno de postulante (optimista instantáneo)
     box.querySelectorAll("[data-cancel-email]").forEach(btn => {
       btn.onclick = async () => {
         const email = btn.getAttribute("data-cancel-email");
@@ -1062,16 +1069,18 @@ function renderAdminAgenda(turnos, horariosDia, disabledSet, cuposMap) {
           danger: true
         });
         if (!ok) return;
-        setLoading(true, "Eliminando turno…");
-        await fetch(CONFIG.scriptUrl, {
-          method: "POST",
-          redirect: "follow",
-          headers: { "Content-Type": "text/plain;charset=utf-8" },
-          body: JSON.stringify({ action: "cancelar", fecha: adminFecha, email, admin: true, pass: adminPass })
-        });
-        await cargarAdmin(false);
-        setLoading(false);
+
+        cachedTurnos = cachedTurnos.filter(t => t.email.toLowerCase() !== email.toLowerCase());
+        const diaObj = cachedDiasActivos.find(d => d.fecha === adminFecha);
+        if (diaObj && diaObj.inscriptos > 0) diaObj.inscriptos--;
+
+        refrescarVistasLocales();
         showToast("✅ Turno eliminado con éxito");
+
+        postScript({ action: "cancelar", fecha: adminFecha, email, admin: true, pass: adminPass }).catch(() => {
+          showToast("⚠️ Error de red al cancelar turno, recargando…");
+          cargarAdmin(false);
+        });
       };
     });
 
@@ -1200,45 +1209,40 @@ function renderCuadroTabla() {
     </table>
   `;
 
-  // Guardar Tick (PASA) o Cruz (NO_PASA)
+  // Guardar Tick (PASA) o Cruz (NO_PASA) - Instantáneo
   cont.querySelectorAll("[data-eval]").forEach(btn => {
-    btn.onclick = async () => {
+    btn.onclick = () => {
       const email = btn.getAttribute("data-email");
       const val = btn.getAttribute("data-eval");
       const turnoObj = cachedTurnos.find(t => t.email.toLowerCase() === email.toLowerCase());
-      const nuevoEstado = (turnoObj && turnoObj.resultado === val) ? "" : val; // permite destildar si toca de nuevo
+      const nuevoEstado = (turnoObj && turnoObj.resultado === val) ? "" : val;
 
-      setLoading(true, "Guardando estado…");
-      await fetch(CONFIG.scriptUrl, {
-        method: "POST",
-        redirect: "follow",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "admin_save_eval", fecha: adminFecha, email, resultado: nuevoEstado, pass: adminPass })
-      });
       if (turnoObj) turnoObj.resultado = nuevoEstado;
-      setLoading(false);
       renderCuadroTabla();
       showToast(nuevoEstado === "PASA" ? "✅ Marcado: Pasa" : (nuevoEstado === "NO_PASA" ? "❌ Marcado: No pasa" : "Estado limpiado"));
+
+      postScript({ action: "admin_save_eval", fecha: adminFecha, email, resultado: nuevoEstado, pass: adminPass }).catch(() => {
+        showToast("⚠️ Error de red al guardar estado, recargando…");
+        cargarAdmin(false);
+      });
     };
   });
 
-  // Guardar Observación
+  // Guardar Observación - Instantáneo
   cont.querySelectorAll("[data-save-obs]").forEach(btn => {
-    btn.onclick = async () => {
+    btn.onclick = () => {
       const email = btn.getAttribute("data-save-obs");
       const inp = cont.querySelector(`[data-obs-input="${CSS.escape(email)}"]`);
       const obs = inp ? inp.value.trim() : "";
-      setLoading(true, "Guardando observación…");
-      await fetch(CONFIG.scriptUrl, {
-        method: "POST",
-        redirect: "follow",
-        headers: { "Content-Type": "text/plain;charset=utf-8" },
-        body: JSON.stringify({ action: "admin_save_eval", fecha: adminFecha, email, obs, pass: adminPass })
-      });
+
       const turnoObj = cachedTurnos.find(t => t.email.toLowerCase() === email.toLowerCase());
       if (turnoObj) turnoObj.obs = obs;
-      setLoading(false);
       showToast("✅ Observación guardada");
+
+      postScript({ action: "admin_save_eval", fecha: adminFecha, email, obs, pass: adminPass }).catch(() => {
+        showToast("⚠️ Error de red al guardar observación, recargando…");
+        cargarAdmin(false);
+      });
     };
   });
 }
@@ -1250,7 +1254,7 @@ function renderCalendarioMensual() {
   const month = calMonthDate.getMonth();
   const mesTitulo = new Intl.DateTimeFormat("es-AR", { month: "long", year: "numeric" }).format(calMonthDate);
 
-  const firstDay = new Date(year, month, 1).getDay(); // 0=Dom
+  const firstDay = new Date(year, month, 1).getDay();
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
   const eventosPorDia = {};
